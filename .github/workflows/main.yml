@@ -5,21 +5,21 @@
 #   FTP_SERVER     145.79.211.221 (the FTP IP in hPanel > Files > FTP Accounts)
 #   FTP_USERNAME   u523211354.auraramah.com
 #   FTP_PASSWORD   password of that FTP account
- 
+
 name: Deploy to Hostinger
- 
+
 on:
   push:
     branches: [main]
   workflow_dispatch:
- 
+
 permissions:
   contents: read
- 
+
 concurrency:
   group: deploy-hostinger
   cancel-in-progress: false
- 
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Get the code
         uses: actions/checkout@v7
- 
+
       # Finds auraramah.com's public_html on the server, and stops if this
       # FTP account opens somewhere else.
       - name: Check the FTP login and folder
@@ -73,7 +73,7 @@ jobs:
             echo "::error::This FTP account does not open in auraramah.com's folder. Nothing was uploaded."
             exit 1
           fi
- 
+
       # The main form handler exists only on the server, so it is never
       # uploaded from here. The .htaccess gets a rule that keeps the form
       # logs private.
@@ -81,15 +81,41 @@ jobs:
         run: |
           rm -f inquiry-action.php
           cat >> .htaccess <<'RULE'
- 
+
           # Form logs must not be public
           <FilesMatch "^(logs\.txt|files\.zip|\.ftp-deploy-sync-state\.json)$">
           Require all denied
           </FilesMatch>
           RULE
- 
+
+      # The upload tool keeps its list of uploaded files on the server. On the
+      # first deploy that list is missing, and Hostinger then drops the
+      # connection (ECONNRESET). So create an empty list if there is none.
+      - name: Create the upload list if missing
+        env:
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          LIST_URL: ftp://${{ steps.folder.outputs.server }}/${{ steps.folder.outputs.dir }}.ftp-deploy-sync-state.json
+        run: |
+          login=$(printf '%s:%s' "$FTP_USERNAME" "$FTP_PASSWORD" | sed 's/[\\"]/\\&/g')
+          ftp() {
+            printf 'user = "%s"\n' "$login" | curl -sS --ssl-reqd --max-time 60 --config - "$@"
+          }
+          code=0
+          ftp -o /dev/null "$LIST_URL" || code=$?
+          if [ "$code" -eq 78 ]; then
+            echo '{"description":"Created for the first deploy","version":"1.0.0","generatedTime":0,"data":[]}' > "$RUNNER_TEMP/list.json"
+            ftp -T "$RUNNER_TEMP/list.json" "$LIST_URL"
+            echo "First deploy: created an empty upload list."
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::Could not read the upload list from the server (curl error $code). Nothing was uploaded."
+            exit 1
+          fi
+
       # Uploads only what changed since the last deploy.
       - name: Upload the site
+        id: upload
+        continue-on-error: true
         uses: SamKirkland/FTP-Deploy-Action@a51268f67f6605236975928ae28b0f7e9971d50a # v4.3.6
         with:
           server: ${{ steps.folder.outputs.server }}
@@ -102,4 +128,19 @@ jobs:
             **/.git*
             **/.git*/**
             **/logs.txt
- 
+
+      # One more try if the connection dropped halfway.
+      - name: Upload the site (second try)
+        if: steps.upload.outcome == 'failure'
+        uses: SamKirkland/FTP-Deploy-Action@a51268f67f6605236975928ae28b0f7e9971d50a # v4.3.6
+        with:
+          server: ${{ steps.folder.outputs.server }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          security: strict
+          server-dir: ${{ steps.folder.outputs.dir }}
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/logs.txt
