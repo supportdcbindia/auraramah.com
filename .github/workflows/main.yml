@@ -1,9 +1,10 @@
 # auraramah.com: auto deploy to Hostinger (dcb.host26)
 # Put this file in the repo at: .github/workflows/main.yml
 #
-# First add these in GitHub > Settings > Secrets and variables > Actions:
+# Uses these secrets (GitHub > Settings > Secrets and variables > Actions):
+#   FTP_SERVER     145.79.211.221 (the FTP IP in hPanel > Files > FTP Accounts)
 #   FTP_USERNAME   u523211354.auraramah.com
-#   FTP_PASSWORD   password of that FTP account (hPanel > Files > FTP Accounts)
+#   FTP_PASSWORD   password of that FTP account
  
 name: Deploy to Hostinger
  
@@ -19,9 +20,6 @@ concurrency:
   group: deploy-hostinger
   cancel-in-progress: false
  
-env:
-  FTP_SERVER: srv1994.hstgr.io
- 
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -35,23 +33,37 @@ jobs:
       - name: Check the FTP login and folder
         id: folder
         env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
-          if [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
-            echo "::error::Add the FTP_USERNAME and FTP_PASSWORD secrets first."
+          if [ -z "$FTP_SERVER" ] || [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::error::Add the FTP_SERVER, FTP_USERNAME and FTP_PASSWORD secrets first."
             exit 1
           fi
+          # Accept "ftp://145.79.211.221/" as well as a plain name or IP
+          server=$(printf '%s' "$FTP_SERVER" | tr -d '[:space:]' | sed -E 's#^[A-Za-z]+://##; s#/.*$##; s#:21$##')
+          # Hostinger's security certificate is for this name, not for the IP
+          case "$server" in
+            145.79.211.221|82.25.121.50|auraramah.com|www.auraramah.com|ftp.auraramah.com)
+              server=srv1994.hstgr.io ;;
+          esac
           login=$(printf '%s:%s' "$FTP_USERNAME" "$FTP_PASSWORD" | sed 's/[\\"]/\\&/g')
           list() {
             printf 'user = "%s"\n' "$login" |
-              curl -sS --ssl-reqd --max-time 60 --list-only --config - "ftp://$FTP_SERVER/$1" | tr -d '\r'
+              curl -sS --ssl-reqd --max-time 60 --list-only --config - "ftp://$server/$1" | tr -d '\r'
           }
           set -o pipefail
-          if ! top=$(list ""); then
+          code=0
+          top=$(list "") || code=$?
+          if [ "$code" -eq 67 ]; then
             echo "::error::FTP login failed. Check FTP_USERNAME and FTP_PASSWORD."
             exit 1
+          elif [ "$code" -ne 0 ]; then
+            echo "::error::Could not connect to the FTP server (curl error $code). Set FTP_SERVER to 145.79.211.221."
+            exit 1
           fi
+          echo "server=$server" >> "$GITHUB_OUTPUT"
           marker='google2bda77810a6e03ac.html'
           if grep -qx "$marker" <<< "$top"; then
             echo "dir=./" >> "$GITHUB_OUTPUT"
@@ -80,7 +92,7 @@ jobs:
       - name: Upload the site
         uses: SamKirkland/FTP-Deploy-Action@a51268f67f6605236975928ae28b0f7e9971d50a # v4.3.6
         with:
-          server: ${{ env.FTP_SERVER }}
+          server: ${{ steps.folder.outputs.server }}
           username: ${{ secrets.FTP_USERNAME }}
           password: ${{ secrets.FTP_PASSWORD }}
           protocol: ftps
