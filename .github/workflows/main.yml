@@ -1,0 +1,93 @@
+# auraramah.com: auto deploy to Hostinger (dcb.host26)
+# Put this file in the repo at: .github/workflows/main.yml
+#
+# First add these in GitHub > Settings > Secrets and variables > Actions:
+#   FTP_USERNAME   u523211354.auraramah.com
+#   FTP_PASSWORD   password of that FTP account (hPanel > Files > FTP Accounts)
+ 
+name: Deploy to Hostinger
+ 
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+ 
+permissions:
+  contents: read
+ 
+concurrency:
+  group: deploy-hostinger
+  cancel-in-progress: false
+ 
+env:
+  FTP_SERVER: srv1994.hstgr.io
+ 
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+ 
+      # Finds auraramah.com's public_html on the server, and stops if this
+      # FTP account opens somewhere else.
+      - name: Check the FTP login and folder
+        id: folder
+        env:
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          if [ -z "$FTP_USERNAME" ] || [ -z "$FTP_PASSWORD" ]; then
+            echo "::error::Add the FTP_USERNAME and FTP_PASSWORD secrets first."
+            exit 1
+          fi
+          login=$(printf '%s:%s' "$FTP_USERNAME" "$FTP_PASSWORD" | sed 's/[\\"]/\\&/g')
+          list() {
+            printf 'user = "%s"\n' "$login" |
+              curl -sS --ssl-reqd --max-time 60 --list-only --config - "ftp://$FTP_SERVER/$1" | tr -d '\r'
+          }
+          set -o pipefail
+          if ! top=$(list ""); then
+            echo "::error::FTP login failed. Check FTP_USERNAME and FTP_PASSWORD."
+            exit 1
+          fi
+          marker='google2bda77810a6e03ac.html'
+          if grep -qx "$marker" <<< "$top"; then
+            echo "dir=./" >> "$GITHUB_OUTPUT"
+          elif grep -qx 'public_html' <<< "$top" && list "public_html/" | grep -x "$marker" > /dev/null; then
+            echo "dir=public_html/" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::This FTP account does not open in auraramah.com's folder. Nothing was uploaded."
+            exit 1
+          fi
+ 
+      # The main form handler exists only on the server, so it is never
+      # uploaded from here. The .htaccess gets a rule that keeps the form
+      # logs private.
+      - name: Prepare the files
+        run: |
+          rm -f inquiry-action.php
+          cat >> .htaccess <<'RULE'
+ 
+          # Form logs must not be public
+          <FilesMatch "^(logs\.txt|files\.zip|\.ftp-deploy-sync-state\.json)$">
+          Require all denied
+          </FilesMatch>
+          RULE
+ 
+      # Uploads only what changed since the last deploy.
+      - name: Upload the site
+        uses: SamKirkland/FTP-Deploy-Action@a51268f67f6605236975928ae28b0f7e9971d50a # v4.3.6
+        with:
+          server: ${{ env.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          security: strict
+          server-dir: ${{ steps.folder.outputs.dir }}
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/logs.txt
+ 
